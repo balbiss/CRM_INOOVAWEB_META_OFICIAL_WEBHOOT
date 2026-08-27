@@ -1,16 +1,13 @@
 # DeskcommCRM — stack de produção para Portainer (Docker Swarm) + Traefik.
 #
-# Diferente do docker-compose.prod.yml (Compose puro, com Caddy): aqui não há
-# Caddy — o Traefik que já roda na VPS publica o domínio. Sintaxe adaptada pro
-# Swarm (deploy.resources / deploy.labels / deploy.restart_policy).
-#
-# COMO USAR NO PORTAINER
-#   1. Stacks → Add stack → nome `deskcomm` → "Web editor" → cole este arquivo
-#   2. Em "Environment variables" → "Advanced mode" → cole o conteúdo do
-#      .env.portainer (na raiz do repo, fora do git)
-#   3. Deploy. O registry `ghcr-balbiss` já autentica o pull das imagens privadas.
+# Sem Caddy: o Traefik da VPS (rede externa `inoovawebpro`, entrypoint
+# `websecure`, certresolver `letsencryptresolver`) publica inbox.inoovaweb.com.br.
+# Sintaxe adaptada pro Swarm (deploy.labels / deploy.resources / placement).
 #
 # Imagens: publicadas pelo Actions do fork em ghcr.io/balbiss/* a cada push na main.
+# Env real (segredos + Supabase): passado pelo Portainer (.env.portainer), fora do git.
+
+version: "3.7"
 
 x-app-env: &app-env
   NODE_ENV: production
@@ -62,46 +59,48 @@ services:
       interval: 30s
       timeout: 5s
       retries: 5
-      start_period: 40s
+      start_period: 45s
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 900M }
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
       labels:
-        traefik.enable: "true"
-        traefik.docker.network: "inoovawebpro"
-        traefik.http.routers.deskcomm.rule: "Host(`inbox.inoovaweb.com.br`)"
-        traefik.http.routers.deskcomm.entrypoints: "websecure"
-        traefik.http.routers.deskcomm.tls.certresolver: "letsencryptresolver"
-        traefik.http.routers.deskcomm.middlewares: "deskcomm-compress"
-        traefik.http.services.deskcomm.loadbalancer.server.port: "3000"
-        traefik.http.middlewares.deskcomm-compress.compress: "true"
-        # redirect http -> https
-        traefik.http.routers.deskcomm-http.rule: "Host(`inbox.inoovaweb.com.br`)"
-        traefik.http.routers.deskcomm-http.entrypoints: "web"
-        traefik.http.routers.deskcomm-http.middlewares: "deskcomm-https"
-        traefik.http.routers.deskcomm-http.service: "deskcomm"
-        traefik.http.middlewares.deskcomm-https.redirectscheme.scheme: "https"
-        traefik.http.middlewares.deskcomm-https.redirectscheme.permanent: "true"
+        - traefik.enable=true
+        # app está em 2 redes (internal + inoovawebpro); sem este label o Traefik
+        # pode pegar o IP da `internal`, que ele não alcança → 504. (Confirmado no
+        # docker-compose.traefik.yml do repo.)
+        - traefik.docker.network=inoovawebpro
+        - traefik.http.routers.deskcomm.rule=Host(`inbox.inoovaweb.com.br`)
+        - traefik.http.routers.deskcomm.entrypoints=websecure
+        - traefik.http.routers.deskcomm.tls.certresolver=letsencryptresolver
+        - traefik.http.routers.deskcomm.service=deskcomm
+        - traefik.http.services.deskcomm.loadbalancer.server.port=3000
 
   worker:
     image: ghcr.io/balbiss/deskcomm-worker:latest
-    environment:
-      <<: *app-env
-      WAHA_API_BASE_URL: http://waha:3000
+    environment: *app-env
     networks: [internal]
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8787/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 20s
+      start_period: 25s
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 600M }
+      restart_policy: { condition: any }
 
   scheduler:
     image: ghcr.io/balbiss/deskcomm-scheduler:latest
@@ -110,10 +109,13 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET}
     networks: [internal]
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 96M }
+      restart_policy: { condition: any }
 
   waha:
     image: devlikeapro/waha:latest-2026.7.2
@@ -130,10 +132,13 @@ services:
       - waha-media:/app/.media
     networks: [internal]
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 1300M }
+      restart_policy: { condition: any }
 
   redis:
     image: redis:7-alpine
@@ -145,10 +150,13 @@ services:
       timeout: 3s
       retries: 3
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 128M }
+      restart_policy: { condition: any }
 
   srh:
     image: hiett/serverless-redis-http@sha256:5b0bb9239fce53abf87b2018a7a0deb9ec7bd900c5360738fe5fbeeb426f9150
@@ -158,10 +166,13 @@ services:
       SRH_CONNECTION_STRING: "redis://redis:6379"
     networks: [internal]
     deploy:
+      mode: replicated
       replicas: 1
-      restart_policy: { condition: any }
+      placement:
+        constraints: [node.role == manager]
       resources:
         limits: { memory: 96M }
+      restart_policy: { condition: any }
 
 volumes:
   waha-data:
@@ -172,3 +183,4 @@ networks:
     driver: overlay
   inoovawebpro:
     external: true
+    name: inoovawebpro
