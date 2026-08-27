@@ -1,0 +1,174 @@
+# DeskcommCRM — stack de produção para Portainer (Docker Swarm) + Traefik.
+#
+# Diferente do docker-compose.prod.yml (Compose puro, com Caddy): aqui não há
+# Caddy — o Traefik que já roda na VPS publica o domínio. Sintaxe adaptada pro
+# Swarm (deploy.resources / deploy.labels / deploy.restart_policy).
+#
+# COMO USAR NO PORTAINER
+#   1. Stacks → Add stack → nome `deskcomm` → "Web editor" → cole este arquivo
+#   2. Em "Environment variables" → "Advanced mode" → cole o conteúdo do
+#      .env.portainer (na raiz do repo, fora do git)
+#   3. Deploy. O registry `ghcr-balbiss` já autentica o pull das imagens privadas.
+#
+# Imagens: publicadas pelo Actions do fork em ghcr.io/balbiss/* a cada push na main.
+
+x-app-env: &app-env
+  NODE_ENV: production
+  NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+  SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+  SUPABASE_DB_URL: ${SUPABASE_DB_URL}
+  NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+  NEXT_PUBLIC_ADMIN_URL: ${NEXT_PUBLIC_ADMIN_URL}
+  INTERNAL_SECRET: ${INTERNAL_SECRET}
+  INTERNAL_CRON_SECRET: ${INTERNAL_CRON_SECRET}
+  CPF_ENCRYPTION_KEY: ${CPF_ENCRYPTION_KEY}
+  AI_CRED_AES_KEY: ${AI_CRED_AES_KEY}
+  WAHA_BYO_ENCRYPTION_KEY: ${WAHA_BYO_ENCRYPTION_KEY}
+  NUVEMSHOP_OAUTH_ENCRYPTION_KEY: ${NUVEMSHOP_OAUTH_ENCRYPTION_KEY}
+  IMPERSONATE_COOKIE_SECRET: ${IMPERSONATE_COOKIE_SECRET}
+  LGPD_SIGNING_KEY: ${LGPD_SIGNING_KEY}
+  LGPD_DPO_EMAIL: ${LGPD_DPO_EMAIL}
+  SUPPORT_EMAIL: ${SUPPORT_EMAIL}
+  WAHA_API_BASE_URL: http://waha:3000
+  WAHA_API_KEY: ${WAHA_API_KEY}
+  WAHA_WEBHOOK_BASE_URL: http://app:3000
+  WAHA_HMAC_SECRET: ${WAHA_HMAC_SECRET}
+  WAHA_WEBHOOK_REQUIRE_SIGNATURE: "false"
+  UPSTASH_REDIS_REST_URL: http://srh:80
+  UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN}
+  AI_GATEWAY_API_KEY: ${AI_GATEWAY_API_KEY}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+  OPENAI_API_KEY: ${OPENAI_API_KEY}
+  RESEND_API_KEY: ${RESEND_API_KEY}
+  RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL}
+  SENTRY_DSN: ${SENTRY_DSN}
+  NUVEMSHOP_ENABLED: "false"
+  INTERNAL_AGENT_RUN_STUB: "false"
+  AGENT_DISPATCH_CONSUMER: engine
+  META_GRAPH_VERSION: ${META_GRAPH_VERSION}
+  META_WEBHOOK_VERIFY_TOKEN: ${META_WEBHOOK_VERIFY_TOKEN}
+  APP_NAME: ${APP_NAME}
+  APP_LOGO_URL: ${APP_LOGO_URL}
+  APP_ACCENT_HEX: ${APP_ACCENT_HEX}
+
+services:
+  app:
+    image: ghcr.io/balbiss/deskcommcrm:latest
+    environment: *app-env
+    networks: [internal, inoovawebpro]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 900M }
+      labels:
+        traefik.enable: "true"
+        traefik.docker.network: "inoovawebpro"
+        traefik.http.routers.deskcomm.rule: "Host(`inbox.inoovaweb.com.br`)"
+        traefik.http.routers.deskcomm.entrypoints: "websecure"
+        traefik.http.routers.deskcomm.tls.certresolver: "letsencryptresolver"
+        traefik.http.routers.deskcomm.middlewares: "deskcomm-compress"
+        traefik.http.services.deskcomm.loadbalancer.server.port: "3000"
+        traefik.http.middlewares.deskcomm-compress.compress: "true"
+        # redirect http -> https
+        traefik.http.routers.deskcomm-http.rule: "Host(`inbox.inoovaweb.com.br`)"
+        traefik.http.routers.deskcomm-http.entrypoints: "web"
+        traefik.http.routers.deskcomm-http.middlewares: "deskcomm-https"
+        traefik.http.routers.deskcomm-http.service: "deskcomm"
+        traefik.http.middlewares.deskcomm-https.redirectscheme.scheme: "https"
+        traefik.http.middlewares.deskcomm-https.redirectscheme.permanent: "true"
+
+  worker:
+    image: ghcr.io/balbiss/deskcomm-worker:latest
+    environment:
+      <<: *app-env
+      WAHA_API_BASE_URL: http://waha:3000
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 600M }
+
+  scheduler:
+    image: ghcr.io/balbiss/deskcomm-scheduler:latest
+    environment:
+      TZ: UTC
+      INTERNAL_SECRET: ${INTERNAL_SECRET}
+    networks: [internal]
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 96M }
+
+  waha:
+    image: devlikeapro/waha:latest-2026.7.2
+    environment:
+      WAHA_API_KEY: "sha512:${WAHA_API_KEY_SHA512}"
+      WHATSAPP_HOOK_URL: "http://app:3000/api/v1/webhooks/waha"
+      WHATSAPP_HOOK_EVENTS: "message.any,message.ack,message.edited,message.revoked,session.status,state.change"
+      WHATSAPP_HOOK_HMAC: ${WAHA_HMAC_SECRET}
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+    volumes:
+      - waha-data:/app/.sessions
+      - waha-media:/app/.media
+    networks: [internal]
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 1300M }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 128M }
+
+  srh:
+    image: hiett/serverless-redis-http@sha256:5b0bb9239fce53abf87b2018a7a0deb9ec7bd900c5360738fe5fbeeb426f9150
+    environment:
+      SRH_MODE: env
+      SRH_TOKEN: ${SRH_TOKEN}
+      SRH_CONNECTION_STRING: "redis://redis:6379"
+    networks: [internal]
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any }
+      resources:
+        limits: { memory: 96M }
+
+volumes:
+  waha-data:
+  waha-media:
+
+networks:
+  internal:
+    driver: overlay
+  inoovawebpro:
+    external: true
