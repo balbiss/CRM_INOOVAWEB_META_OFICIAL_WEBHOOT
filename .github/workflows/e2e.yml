@@ -32,10 +32,9 @@ name: e2e
 # job inteiro e reportou VERDE com o `supabase start` quebrado e zero teste
 # executado. Verde que não distingue "passou" de "nem rodou" é pior que vermelho.
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  # Fork balbiss: e2e desligado do gatilho automático (custo de minutos, exige
+  # WAHA/Redis/Supabase local). Rode sob demanda pela aba Actions se precisar.
+  workflow_dispatch: {}
 
 # O GITHUB_TOKEN deste job serve a `actions/checkout` (clone) e a
 # `actions/setup-node` (manifest de `actions/node-versions`, repo público).
